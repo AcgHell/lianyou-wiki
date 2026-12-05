@@ -1,0 +1,27 @@
+import fs from'node:fs/promises';import vm from'node:vm';import assert from'node:assert/strict';import path from'node:path';import{fileURLToPath}from'node:url';import{escapeHTML,normalized,matchesQuery,validPersonal,defaultPersonal,STORAGE_KEY}from'../dist/utils.js';
+const dir=path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const data=JSON.parse(await fs.readFile(dir+'/dist/data/catalog.json','utf8'));
+const manifest=JSON.parse(await fs.readFile(dir+'/dist/data/manifest.json','utf8'));
+const evidence=JSON.parse(await fs.readFile(dir+'/dist/data/evidence.json','utf8'));
+const checks=[];function check(name,fn){fn();checks.push(name)}
+check('组合中文检索',()=>{assert(matchesQuery('清野凛 生日 六月六','清野生日',['清野']));assert(matchesQuery('石谷春 长谷春','长谷春'));assert(!matchesQuery('长谷百香 新闻部','石谷春'));});
+check('个人记录导入校验',()=>{const p=defaultPersonal();p.bookmarks=[{key:'person:CHAR-002',title:'清野凛',href:'#/people/CHAR-002',type:'人物'},{key:'unsafe',title:'x',href:'javascript:alert(1)'}];assert.equal(validPersonal(p,new Set(['person:CHAR-002'])).bookmarks.length,1);assert.throws(()=>validPersonal({schemaVersion:2}));assert.equal(validPersonal({schemaVersion:1,bookmarks:[],recent:[],settings:{fontSize:1000,theme:'invalid'}}).settings.fontSize,18);});
+check('输出文本转义',()=>assert.equal(escapeHTML('<img src=x onerror="x">'), '&lt;img src=x onerror=&quot;x&quot;&gt;'));
+const memory=new Map();const elem={addEventListener(){},style:{},focus(){},classList:{add(){},remove(){}}};
+const document={documentElement:{dataset:{},style:{setProperty(){}}},querySelector(){return elem},addEventListener(){}};
+const context=vm.createContext({e:escapeHTML,normalized,matchesQuery,validPersonal,defaultPersonal,STORAGE_KEY,document,window:{addEventListener(){}},location:{hash:'#/home'},localStorage:{getItem:k=>memory.get(k)||null,setItem:(k,v)=>memory.set(k,v)},console,Map,Set,URLSearchParams,Date,setTimeout,clearTimeout});
+let code=await fs.readFile(dir+'/dist/app.js','utf8');code=code.replace(/^import[^\n]+\n/,'').replace(/start\(\);\s*$/,'');
+code+='\nglobalThis.api={init(d,m){data=d;manifest=m;refMeta=Object.fromEntries(Object.entries(d.refChapters).map(([id,chapter])=>[id,{chapter}]));createIndex();},setRoute(p,v={}){currentRoute={path:p,params:new URLSearchParams(v)};location.hash="#/"+p;},home,peoplePage,personPage,timeline,relations,system,places,versions,searchPage,entryPage,shelf,settings,records};';
+vm.runInContext(code,context);const api=context.api;api.init(data,manifest);
+check('全部人物档案均可生成',()=>{for(const p of data.people){api.setRoute('people/'+p.id);const html=api.personPage(p.id);assert(html.includes(escapeHTML(p.name)),p.id);assert(!html.includes('找不到这个人物'),p.id);}});
+check('全部可索引条目详情可生成',()=>{for(const r of api.records.values()){api.setRoute('entry/'+r.id);assert(api.entryPage(r.id).includes(escapeHTML(r.title)),r.id);}});
+check('人物章节组合筛选',()=>{api.setRoute('timeline',{person:'CHAR-002',min:'196',max:'200'});const html=api.timeline();const ids=[...html.matchAll(/href="#\/entry\/(EVENT-\d+)"/g)].map(m=>m[1]);const expected=data.events.filter(x=>x.participants.includes('CHAR-002')&&x.chapter>=196&&x.chapter<=200).map(x=>x.id);assert.deepEqual(ids,expected);assert(!html.includes('第2章</div>'));});
+check('清野生日首先展示现行结论',()=>{api.setRoute('search',{q:'清野生日'});const html=api.searchPage();assert(html.includes('NOTE-BIRTH-002'));assert(!html.includes('FACT-0295')||html.indexOf('NOTE-BIRTH-002')<html.indexOf('FACT-0295'));assert(html.includes('六月六日'));});
+check('历史异写定位到石谷春',()=>{api.setRoute('search',{q:'长谷春'});const html=api.searchPage();assert(html.indexOf('href="#/people/CHAR-047"')<html.indexOf('href="#/entry/FINAL-NAME-01"'));});
+check('账目未知值不编造成零',()=>{api.setRoute('system',{tab:'ledger'});const html=api.system();assert(html.includes('全文余额未闭合'));assert(html.includes('未记载'));assert(!html.includes('NaN'));});
+check('if线与主线说明分层',()=>{api.setRoute('entry/NOTE-IF');const html=api.entryPage('NOTE-IF');assert(html.includes('独立if线'));assert(html.includes('群稿'));});
+check('所有页面入口可生成',()=>{for(const name of ['home','peoplePage','relations','system','places','versions','shelf','settings']){api.setRoute(name==='peoplePage'?'people':name);assert(api[name]().length>100,name)}});
+check('引用及人物关联没有断链',()=>{const people=new Set(data.people.map(x=>x.id));for(const f of data.facts)assert(people.has(f.entityId),f.id);for(const ev of data.events)for(const id of ev.participants)assert(people.has(id),id);for(const rows of Object.values(data))if(Array.isArray(rows))for(const x of rows)for(const id of x.refs||[])assert(evidence[id],id);});
+check('正文与工作簿未进入网页资源',()=>{assert(!Object.keys(data).some(k=>/novelText|fullNovel|chapterBodies/.test(k)));assert(!data.fileSources.some(x=>x.file.includes('.xlsx')));});
+const report={date:new Date().toISOString(),status:'passed',checks,renderedPeople:data.people.length,renderedEntries:api.records.size,referenceCount:Object.keys(evidence).length,method:'source-level render and utility tests; not a substitute for a real browser screenshot'};
+await fs.writeFile(dir+'/tests/core-result.json',JSON.stringify(report,null,2));console.log(JSON.stringify(report,null,2));

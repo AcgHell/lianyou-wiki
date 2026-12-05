@@ -1,0 +1,10 @@
+{
+  "name": "renyou-wiki",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node tests/core.mjs && node tests/publish.mjs",
+    "preview": "python -m http.server 8080 --directory dist"
+  }
+}
